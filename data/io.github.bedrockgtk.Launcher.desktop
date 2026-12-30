@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Bedrock Launcher
+Comment=Native GNOME GTK4/Libadwaita Launcher for Minecraft: Bedrock Edition
+Exec=bedrock-gtk
+Icon=io.github.bedrockgtk.Launcher
+Terminal=false
+Type=Application
+Categories=Game;
+Keywords=Minecraft;Bedrock;Launcher;GTK;GNOME;
+StartupWMClass=io.github.bedrockgtk.Launcher

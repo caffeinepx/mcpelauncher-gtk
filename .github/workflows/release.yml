@@ -1,0 +1,157 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-ubuntu:
+    name: Build .deb & .tar.gz (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake ninja-build pkg-config \
+            libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
+            libsoup-3.0-dev libjson-glib-dev libglib2.0-dev-bin \
+            libzip-dev libcurl4-openssl-dev zlib1g-dev \
+            libprotobuf-dev protobuf-compiler libabsl-dev \
+            libssl-dev dpkg-dev file
+
+      - name: Configure & build
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build -j
+
+      - name: Run tests & verify zero Qt linkage
+        run: |
+          ctest --test-dir build --output-on-failure
+          ! (ldd build/bedrock-gtk | grep -iE 'qt5|qt6')
+
+      - name: Package .deb and .tar.gz
+        run: |
+          cpack --config build/CPackConfig.cmake -G "DEB;TGZ" -B dist
+          ls -lh dist/
+
+      - name: Upload Ubuntu packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-ubuntu
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+
+  build-fedora-rpm:
+    name: Build .rpm (Fedora 41)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build & package RPM in Fedora 41 container
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work fedora:41 bash -euxc '
+            dnf install -y \
+              gcc-c++ cmake ninja-build pkgconf-pkg-config rpm-build file \
+              gtk4-devel libadwaita-devel webkitgtk6.0-devel \
+              libsoup3-devel json-glib-devel glib2-devel \
+              libzip-devel libcurl-devel zlib-devel \
+              protobuf-devel protobuf-compiler abseil-cpp-devel openssl-devel
+            cmake -B build-rpm -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX=/usr
+            cmake --build build-rpm -j
+            ctest --test-dir build-rpm --output-on-failure
+            ! (ldd build-rpm/bedrock-gtk | grep -iE "qt5|qt6")
+            cpack --config build-rpm/CPackConfig.cmake -G RPM -B /work/dist
+            ls -lh /work/dist/
+          '
+
+      - name: Upload RPM package
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-rpm
+          path: dist/*.rpm
+
+  build-flatpak:
+    name: Build .flatpak (GNOME 48)
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-48
+      options: --privileged
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build Flatpak bundle
+        uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: flatpak/io.github.bedrockgtk.Launcher.yml
+          bundle: mcpelauncher-gtk-x86_64.flatpak
+          build-bundle: true
+          upload-artifact: false
+
+      - name: Prepare versioned Flatpak artifact
+        run: |
+          mkdir -p dist
+          VER="${GITHUB_REF_NAME#v}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            VER="1.8.9"
+          fi
+          mv mcpelauncher-gtk-x86_64.flatpak "dist/mcpelauncher-gtk-${VER}-x86_64.flatpak"
+          ls -lh dist/
+
+      - name: Upload Flatpak bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-flatpak
+          path: dist/*.flatpak
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-ubuntu, build-fedora-rpm, build-flatpak]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release packages
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "mcpelauncher-gtk ${TAG}" \
+              --generate-notes
+          fi

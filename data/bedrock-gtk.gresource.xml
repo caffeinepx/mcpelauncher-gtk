@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/io/github/bedrockgtk/Launcher">
+    <file>style.css</file>
+    <file>hero-banner.jpg</file>
+    <file>minecraft.svg</file>
+    <file>icons/io.github.bedrockgtk.Launcher.svg</file>
+
+    <!-- Solar icon pack -->
+    <file>iconpacks/solar/play.png</file>
+    <file>iconpacks/solar/pause.png</file>
+    <file>iconpacks/solar/download.png</file>
+    <file>iconpacks/solar/extensions.png</file>
+    <file>iconpacks/solar/reader.png</file>
+    <file>iconpacks/solar/terminal.png</file>
+    <file>iconpacks/solar/settings.png</file>
+    <file>iconpacks/solar/quit.png</file>
+    <file>iconpacks/solar/reload.png</file>
+    <file>iconpacks/solar/folder.png</file>
+    <file>iconpacks/solar/delete.png</file>
+    <file>iconpacks/solar/rename.png</file>
+    <file>iconpacks/solar/more.png</file>
+    <file>iconpacks/solar/chevron-down.png</file>
+    <file>iconpacks/solar/copy.png</file>
+    <file>iconpacks/solar/save.png</file>
+    <file>iconpacks/solar/warning.png</file>
+    <file>iconpacks/solar/info.png</file>
+    <file>iconpacks/solar/eye.png</file>
+    <file>iconpacks/solar/private.png</file>
+    <file>iconpacks/solar/close.png</file>
+
+    <!-- Plumpy icon pack -->
+    <file>iconpacks/plumpy/play.png</file>
+    <file>iconpacks/plumpy/pause.png</file>
+    <file>iconpacks/plumpy/download.png</file>
+    <file>iconpacks/plumpy/extensions.png</file>
+    <file>iconpacks/plumpy/reader.png</file>
+    <file>iconpacks/plumpy/terminal.png</file>
+    <file>iconpacks/plumpy/settings.png</file>
+    <file>iconpacks/plumpy/quit.png</file>
+    <file>iconpacks/plumpy/reload.png</file>
+    <file>iconpacks/plumpy/folder.png</file>
+    <file>iconpacks/plumpy/delete.png</file>
+    <file>iconpacks/plumpy/rename.png</file>
+    <file>iconpacks/plumpy/more.png</file>
+    <file>iconpacks/plumpy/chevron-down.png</file>
+    <file>iconpacks/plumpy/copy.png</file>
+    <file>iconpacks/plumpy/save.png</file>
+    <file>iconpacks/plumpy/warning.png</file>
+    <file>iconpacks/plumpy/info.png</file>
+    <file>iconpacks/plumpy/eye.png</file>
+    <file>iconpacks/plumpy/private.png</file>
+    <file>iconpacks/plumpy/close.png</file>
+
+    <!-- Iconsax icon pack -->
+    <file>iconpacks/iconsax/play.png</file>
+    <file>iconpacks/iconsax/pause.png</file>
+    <file>iconpacks/iconsax/download.png</file>
+    <file>iconpacks/iconsax/extensions.png</file>
+    <file>iconpacks/iconsax/reader.png</file>
+    <file>iconpacks/iconsax/terminal.png</file>
+    <file>iconpacks/iconsax/settings.png</file>
+    <file>iconpacks/iconsax/quit.png</file>
+    <file>iconpacks/iconsax/reload.png</file>
+    <file>iconpacks/iconsax/folder.png</file>
+    <file>iconpacks/iconsax/delete.png</file>
+    <file>iconpacks/iconsax/rename.png</file>
+    <file>iconpacks/iconsax/more.png</file>
+    <file>iconpacks/iconsax/chevron-down.png</file>
+    <file>iconpacks/iconsax/copy.png</file>
+    <file>iconpacks/iconsax/save.png</file>
+    <file>iconpacks/iconsax/warning.png</file>
+    <file>iconpacks/iconsax/info.png</file>
+    <file>iconpacks/iconsax/eye.png</file>
+    <file>iconpacks/iconsax/private.png</file>
+    <file>iconpacks/iconsax/close.png</file>
+  </gresource>
+</gresources>
