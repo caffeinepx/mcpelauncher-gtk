@@ -35,7 +35,16 @@ A native Wayland GTK4 / Libadwaita replacement for `mcpelauncher-ui-qt`, built d
 
 ## Install
 
-Prebuilt packages (`.deb`, `.rpm`, `.flatpak`, and `.tar.gz`) are published on the [Releases](https://github.com/caffeinepx/mcpelauncher-gtk/releases) page.
+Prebuilt packages (`.AppImage`, `.deb`, `.rpm`, `.flatpak`, and `.tar.gz`) are published on the [Releases](https://github.com/caffeinepx/mcpelauncher-gtk/releases) page.
+
+### AppImage (all-in-one Core + UI)
+
+Bundles both `mcpelauncher-client` (SDL3 core runtime) and `bedrock-gtk` (GTK4 UI) in a single portable file with zero Qt and no separate core installation required:
+
+```sh
+chmod +x mcpelauncher-gtk-1.8.9-x86_64.AppImage
+./mcpelauncher-gtk-1.8.9-x86_64.AppImage
+```
 
 ### Debian / Ubuntu (`.deb`)
 

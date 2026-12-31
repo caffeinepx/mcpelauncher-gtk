@@ -1,0 +1,209 @@
+name: Build All-in-One AppImage
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to upload AppImage to (e.g. v1.8.9; leave empty to only upload artifact)'
+        required: false
+        default: ''
+        type: string
+      core_ref:
+        description: 'mcpelauncher-manifest tag/ref for core mcpelauncher-client'
+        required: false
+        default: 'v1.8.9'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-appimage:
+    name: Build All-in-One AppImage (Core + GTK4 UI)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout mcpelauncher-gtk
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Checkout mcpelauncher-manifest (core runtime)
+        env:
+          CORE_REF: ${{ inputs.core_ref || 'v1.8.9' }}
+        run: |
+          mkdir -p _core
+          if ! git clone --depth 1 --branch "$CORE_REF" --recurse-submodules --shallow-submodules \
+              https://github.com/minecraft-linux/mcpelauncher-manifest.git _core/mcpelauncher-manifest; then
+            git clone https://github.com/minecraft-linux/mcpelauncher-manifest.git _core/mcpelauncher-manifest
+            git -C _core/mcpelauncher-manifest checkout "$CORE_REF"
+            git -C _core/mcpelauncher-manifest submodule update --init --recursive
+          fi
+
+      - name: Install build dependencies (UI + Core)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake ninja-build pkg-config patchelf desktop-file-utils file \
+            libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
+            libsoup-3.0-dev libjson-glib-dev libglib2.0-dev-bin glib-networking librsvg2-common \
+            libzip-dev libcurl4-openssl-dev zlib1g-dev \
+            libprotobuf-dev protobuf-compiler libabsl-dev libssl-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxinerama-dev libxss-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdecor-0-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev \
+            libpng-dev libevdev-dev
+
+      - name: Build & install core (mcpelauncher-client, SDL3, zero Qt)
+        run: |
+          cmake -S _core/mcpelauncher-manifest -B build-core -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DBUILD_CLIENT=ON \
+            -DBUILD_UI=OFF \
+            -DBUILD_WEBVIEW=OFF \
+            -DENABLE_QT_ERROR_UI=OFF \
+            -DENABLE_DEV_PATHS=OFF \
+            -DGAMEWINDOW_SYSTEM=SDL3 \
+            -DUSE_SDL3_AUDIO=ON \
+            -DUSE_OWN_CURL=ON \
+            -DUSE_GAMECONTROLLERDB=ON \
+            -DXAL_WEBVIEW_USE_CLI=ON
+          cmake --build build-core -j
+          DESTDIR="$PWD/AppDir" cmake --install build-core
+
+      - name: Build, test & install GTK4 UI (bedrock-gtk)
+        run: |
+          cmake -B build-ui -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build-ui -j
+          ctest --test-dir build-ui --output-on-failure
+          DESTDIR="$PWD/AppDir" cmake --install build-ui
+
+      - name: Verify zero Qt linkage on both UI and Core
+        run: |
+          ! (ldd AppDir/usr/bin/bedrock-gtk | grep -iE 'qt5|qt6')
+          ! (ldd AppDir/usr/bin/mcpelauncher-client | grep -iE 'qt5|qt6')
+          echo "Verified ZERO Qt libraries linked on both bedrock-gtk and mcpelauncher-client."
+
+      - name: Bundle AppDir & build AppImage
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          mkdir -p _tools dist
+          curl -fsSL -o _tools/linuxdeploy-x86_64.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -fsSL -o _tools/linuxdeploy-plugin-gtk.sh \
+            https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/master/linuxdeploy-plugin-gtk.sh
+          curl -fsSL -o _tools/appimagetool-x86_64.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x _tools/linuxdeploy-x86_64.AppImage _tools/linuxdeploy-plugin-gtk.sh _tools/appimagetool-x86_64.AppImage
+          export PATH="$PWD/_tools:$PATH"
+
+          # Deploy GTK4 UI + Core executables and desktop/icon metadata
+          DEPLOY_GTK_VERSION=4 _tools/linuxdeploy-x86_64.AppImage --appimage-extract-and-run \
+            --appdir AppDir \
+            -e AppDir/usr/bin/bedrock-gtk \
+            -e AppDir/usr/bin/mcpelauncher-client \
+            -e AppDir/usr/bin/mcpelauncher-extract \
+            -d AppDir/usr/share/applications/io.github.bedrockgtk.Launcher.desktop \
+            -i AppDir/usr/share/icons/hicolor/scalable/apps/io.github.bedrockgtk.Launcher.svg \
+            --plugin gtk
+
+          # Bundle WebKitGTK 6.0 helper processes & glib-networking TLS module for HTTPS
+          mkdir -p AppDir/usr/lib/webkitgtk-6.0 AppDir/usr/lib/gio/modules
+          if [ -d /usr/lib/x86_64-linux-gnu/webkitgtk-6.0 ]; then
+            cp -a /usr/lib/x86_64-linux-gnu/webkitgtk-6.0/. AppDir/usr/lib/webkitgtk-6.0/
+          fi
+          if [ -f /usr/lib/x86_64-linux-gnu/gio/modules/libgiognutls.so ]; then
+            cp -a /usr/lib/x86_64-linux-gnu/gio/modules/libgiognutls.so AppDir/usr/lib/gio/modules/
+          fi
+
+          EXTRA_ARGS=()
+          if [ -d AppDir/usr/lib/webkitgtk-6.0 ] && [ "$(ls -A AppDir/usr/lib/webkitgtk-6.0)" ]; then
+            EXTRA_ARGS+=(--deploy-deps-only=AppDir/usr/lib/webkitgtk-6.0)
+          fi
+          if [ -f AppDir/usr/lib/gio/modules/libgiognutls.so ]; then
+            EXTRA_ARGS+=(--deploy-deps-only=AppDir/usr/lib/gio/modules/libgiognutls.so)
+          fi
+          if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
+            _tools/linuxdeploy-x86_64.AppImage --appimage-extract-and-run \
+              --appdir AppDir \
+              "${EXTRA_ARGS[@]}"
+          fi
+
+          # Write self-contained AppRun wiring PATH (for bundled mcpelauncher-client), GTK4, GIO TLS, and WebKitGTK 6.0
+          cat <<'EOF' > AppDir/AppRun
+          #!/usr/bin/env bash
+          set -e
+          APPDIR="$(dirname "$(readlink -f "$0")")"
+          export APPDIR
+          export PATH="$APPDIR/usr/bin:$PATH"
+          export LD_LIBRARY_PATH="$APPDIR/usr/lib:${LD_LIBRARY_PATH:-}"
+          export XDG_DATA_DIRS="$APPDIR/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+          export GSETTINGS_SCHEMA_DIR="$APPDIR/usr/share/glib-2.0/schemas"
+          export GIO_MODULE_DIR="$APPDIR/usr/lib/gio/modules"
+          export WEBKIT_EXEC_PATH="$APPDIR/usr/lib/webkitgtk-6.0"
+          export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
+
+          if [ -d "$APPDIR/apprun-hooks" ]; then
+            for hook in "$APPDIR/apprun-hooks"/*.sh; do
+              [ -f "$hook" ] && source "$hook"
+            done
+          fi
+
+          exec "$APPDIR/usr/bin/bedrock-gtk" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+
+          RAW_TAG="${INPUT_TAG:-}"
+          if [ -z "$RAW_TAG" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            RAW_TAG="${GITHUB_REF_NAME}"
+          fi
+          VER="${RAW_TAG#v}"
+          if [ -z "$VER" ]; then
+            VER="1.8.9"
+          fi
+
+          OUT_FILE="dist/mcpelauncher-gtk-${VER}-x86_64.AppImage"
+          ARCH=x86_64 _tools/appimagetool-x86_64.AppImage --appimage-extract-and-run AppDir "$OUT_FILE"
+          chmod +x "$OUT_FILE"
+          ls -lh "$OUT_FILE"
+
+      - name: Smoke-test AppImage contents
+        run: |
+          APPIMG="$(ls dist/*.AppImage | head -n 1)"
+          mkdir -p /tmp/ai-check
+          (cd /tmp/ai-check && "$OLDPWD/$APPIMG" --appimage-extract >/dev/null)
+          test -x /tmp/ai-check/squashfs-root/usr/bin/bedrock-gtk
+          test -x /tmp/ai-check/squashfs-root/usr/bin/mcpelauncher-client
+          test -d /tmp/ai-check/squashfs-root/usr/share/mcpelauncher/libs
+          ! (find /tmp/ai-check/squashfs-root/usr/lib -iname '*libQt*' | grep -q .)
+          rm -rf /tmp/ai-check
+          echo "AppImage smoke test passed (UI + Core + libs present, zero Qt)."
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-appimage
+          path: dist/*.AppImage
+
+      - name: Attach AppImage to GitHub Release
+        if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TARGET_TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          if gh release view "$TARGET_TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$TARGET_TAG" dist/*.AppImage --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "$TARGET_TAG" dist/*.AppImage \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "mcpelauncher-gtk ${TARGET_TAG}" \
+              --generate-notes
+          fi
