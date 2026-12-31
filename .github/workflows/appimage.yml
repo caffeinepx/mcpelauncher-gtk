@@ -183,7 +183,7 @@ jobs:
           (cd /tmp/ai-check && "$OLDPWD/$APPIMG" --appimage-extract >/dev/null)
           test -x /tmp/ai-check/squashfs-root/usr/bin/bedrock-gtk
           test -x /tmp/ai-check/squashfs-root/usr/bin/mcpelauncher-client
-          test -d /tmp/ai-check/squashfs-root/usr/share/mcpelauncher/libs
+          test -d /tmp/ai-check/squashfs-root/usr/share/mcpelauncher/lib
           ! (find /tmp/ai-check/squashfs-root/usr/lib -iname '*libQt*' | grep -q .)
           rm -rf /tmp/ai-check
           echo "AppImage smoke test passed (UI + Core + libs present, zero Qt)."
