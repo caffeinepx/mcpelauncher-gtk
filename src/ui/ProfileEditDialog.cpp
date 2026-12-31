@@ -15,12 +15,18 @@ struct EnvRowWidgets {
     GtkWidget* valEntry = nullptr;
 };
 
+struct VersionChoice {
+    std::string dirName;
+    int versionCode = 0;
+    std::string arch;
+};
+
 struct DialogState {
     AppContext* ctx = nullptr;
     AdwDialog* dialog = nullptr;
     bool isNew = false;
     std::string originalName;
-    std::vector<std::string> versionDirOptions; // index 0 = "" (Latest)
+    std::vector<VersionChoice> versionOptions; // index 0 = LatestGooglePlay
     std::function<void()> onSaved;
 
     AdwEntryRow* nameRow = nullptr;
@@ -137,12 +143,24 @@ void ProfileEditDialog::present(GtkWidget* parent,
         }
         out.name = gtk_editable_get_text(GTK_EDITABLE(s->nameRow));
         guint selVer = adw_combo_row_get_selected(s->versionRow);
-        if (selVer == 0 || selVer >= s->versionDirOptions.size()) {
+        if (selVer == 0 || selVer >= s->versionOptions.size()) {
             out.versionType = VersionType::LatestGooglePlay;
+            out.versionCode = 0;
             out.versionDirName.clear();
+            out.arch.clear();
         } else {
-            out.versionType = VersionType::LockedDir;
-            out.versionDirName = s->versionDirOptions[selVer];
+            const auto& vc = s->versionOptions[selVer];
+            if (vc.versionCode > 0) {
+                out.versionType = VersionType::LockedCode;
+                out.versionCode = vc.versionCode;
+                out.versionDirName = vc.dirName;
+                out.arch = vc.arch;
+            } else {
+                out.versionType = VersionType::LockedDir;
+                out.versionCode = 0;
+                out.versionDirName = vc.dirName;
+                out.arch = vc.arch;
+            }
         }
         out.windowCustomSize = adw_switch_row_get_active(s->customSizeRow);
         out.windowWidth = static_cast<int>(adw_spin_row_get_value(s->widthRow));
@@ -199,15 +217,22 @@ void ProfileEditDialog::present(GtkWidget* parent,
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(st->versionRow), "Minecraft Version");
     GtkStringList* verLabels = gtk_string_list_new(nullptr);
     gtk_string_list_append(verLabels, "Latest Installed");
-    st->versionDirOptions.push_back("");
+    st->versionOptions.push_back({"", 0, ""});
     guint selectedIdx = 0;
     for (const auto& v : ctx.versions.installedVersions()) {
+        std::string arch = v.archs.empty() ? "" : v.archs.front();
         std::string lbl = v.versionName;
-        if (!v.archs.empty()) lbl += " (" + v.archs.front() + ")";
+        if (!arch.empty()) lbl += " (" + arch + ")";
         gtk_string_list_append(verLabels, lbl.c_str());
-        st->versionDirOptions.push_back(v.directoryName);
-        if (draft.versionType == VersionType::LockedDir && draft.versionDirName == v.directoryName) {
-            selectedIdx = static_cast<guint>(st->versionDirOptions.size() - 1);
+        st->versionOptions.push_back({v.directoryName, v.versionCode, arch});
+        bool matchesCode = (draft.versionType == VersionType::LockedCode &&
+                            draft.versionCode > 0 && v.versionCode > 0 &&
+                            (draft.versionCode == v.versionCode ||
+                             draft.versionCode - 1000000000 == v.versionCode));
+        bool matchesDir = (draft.versionType == VersionType::LockedDir &&
+                           draft.versionDirName == v.directoryName);
+        if (matchesCode || matchesDir) {
+            selectedIdx = static_cast<guint>(st->versionOptions.size() - 1);
         }
     }
     adw_combo_row_set_model(st->versionRow, G_LIST_MODEL(verLabels));

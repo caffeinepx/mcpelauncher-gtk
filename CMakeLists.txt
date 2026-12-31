@@ -113,6 +113,7 @@ add_executable(bedrock-gtk
     src/ui/SettingsView.cpp
     src/ui/ProfileEditDialog.cpp
     src/ui/GoogleSignInDialog.cpp
+    src/ui/GoogleCredentialsPrompt.cpp
     src/ui/ToolsDialogs.cpp
     "${GRESOURCE_C}"
     "${GRESOURCE_H}"

@@ -452,12 +452,18 @@ void GooglePlayService::downloadVersionAsync(int versionCode,
 
             playapi::proto::finsky::response::ResponseWrapper resp;
             bool keepApksLocal = false;
+            int deliveryCode = versionCode;
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
                 ensureApiReadyLocked();
                 keepApksLocal = m_keepApks;
+                if ((m_chromeOSMode || m_trialMode) &&
+                    ((versionCode > 982000000 && versionCode < 990000000) ||
+                     (versionCode > 972000000 && versionCode < 980000000))) {
+                    deliveryCode = versionCode + 1000000000;
+                }
                 const char* pkg = m_trialMode ? kMinecraftTrialPackage : kMinecraftPackage;
-                resp = m_playApi->delivery(pkg, versionCode, std::string())->call();
+                resp = m_playApi->delivery(pkg, deliveryCode, std::string())->call();
             }
 
             auto dd = resp.payload().deliveryresponse().appdeliverydata();
@@ -527,7 +533,8 @@ void GooglePlayService::downloadVersionAsync(int versionCode,
                     }
                     m_downloading.store(false);
                     if (onDone) onDone(ok, msg);
-                });
+                },
+                deliveryCode);
         } catch (const std::exception& ex) {
             std::string err = ex.what();
             m_downloading.store(false);

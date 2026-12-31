@@ -131,7 +131,9 @@ void ModManager::setModEnabledInProfile(std::vector<std::string>& profileMods,
         profileMods.end());
 
     if (enabled) {
-        profileMods.push_back(mod.id);
+        std::string canonical = mod.fullPath;
+        if (!canonical.empty() && canonical.back() != '/') canonical.push_back('/');
+        profileMods.push_back(std::move(canonical));
     }
 }
 
@@ -256,9 +258,22 @@ bool ModManager::installModFile(const std::string& sourcePath, std::string& outE
 
 bool ModManager::removeMod(const std::string& id) {
     std::error_code ec;
+    fs::path modsRoot = m_paths.modsDir();
     for (const auto& m : m_mods) {
         if (m.id == id) {
-            fs::remove_all(m.fullPath, ec);
+            fs::path target(m.fullPath);
+            fs::remove_all(target, ec);
+            // Clean up empty parent <version> and <name> folders
+            fs::path cur = target.parent_path();
+            while (cur != modsRoot && cur.string().rfind(modsRoot.string(), 0) == 0) {
+                std::error_code emptyEc;
+                if (fs::exists(cur, emptyEc) && fs::is_empty(cur, emptyEc)) {
+                    fs::remove(cur, emptyEc);
+                    cur = cur.parent_path();
+                } else {
+                    break;
+                }
+            }
             scan();
             return !ec;
         }
@@ -270,7 +285,19 @@ bool ModManager::removeModVersion(const std::string& name,
                                   const std::string& version,
                                   const std::string& arch) {
     std::error_code ec;
-    fs::remove_all(modFolderPath(name, version, arch), ec);
+    fs::path target = modFolderPath(name, version, arch);
+    fs::remove_all(target, ec);
+    fs::path modsRoot = m_paths.modsDir();
+    fs::path cur = target.parent_path();
+    while (cur != modsRoot && cur.string().rfind(modsRoot.string(), 0) == 0) {
+        std::error_code emptyEc;
+        if (fs::exists(cur, emptyEc) && fs::is_empty(cur, emptyEc)) {
+            fs::remove(cur, emptyEc);
+            cur = cur.parent_path();
+        } else {
+            break;
+        }
+    }
     scan();
     return !ec;
 }
@@ -278,19 +305,26 @@ bool ModManager::removeModVersion(const std::string& name,
 std::vector<std::string> ModManager::resolveEnabledModDirs(
     const std::vector<std::string>& enabledIds) const {
     std::vector<std::string> dirs;
+    std::error_code ec;
     for (const auto& id : enabledIds) {
+        if (id.empty()) continue;
         bool matched = false;
         for (const auto& m : m_mods) {
             if (m.id == id || m.name == id || m.fullPath == id || m.fullPath + "/" == id) {
-                if (std::find(dirs.begin(), dirs.end(), m.fullPath) == dirs.end()) {
+                if (fs::is_directory(m.fullPath, ec) &&
+                    std::find(dirs.begin(), dirs.end(), m.fullPath) == dirs.end()) {
                     dirs.push_back(m.fullPath);
                 }
                 matched = true;
                 break;
             }
         }
-        if (!matched && fs::exists(id)) {
-            dirs.push_back(id);
+        if (!matched && fs::is_directory(id, ec)) {
+            std::string normalized = id;
+            while (normalized.size() > 1 && normalized.back() == '/') normalized.pop_back();
+            if (std::find(dirs.begin(), dirs.end(), normalized) == dirs.end()) {
+                dirs.push_back(normalized);
+            }
         }
     }
     return dirs;

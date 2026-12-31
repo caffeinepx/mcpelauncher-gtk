@@ -47,6 +47,7 @@ struct AppContext {
           googlePlay(paths, versions),
           launcher(paths) {
         paths.ensureDirectories();
+        profiles.pruneMissingMods(mods);
     }
 };
 

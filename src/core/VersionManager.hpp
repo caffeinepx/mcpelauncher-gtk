@@ -33,6 +33,7 @@ public:
     explicit VersionManager(const PathManager& paths);
 
     void scanInstalled();
+    bool saveVersionsIni() const;
     const std::vector<InstalledVersion>& installedVersions() const { return m_installed; }
     const InstalledVersion* findByDirName(const std::string& dirName) const;
     const InstalledVersion* findByCode(int code) const;
@@ -43,7 +44,8 @@ public:
     // Async APK / split APK import using mcpelauncher-extract + mcpelauncher-apkinfo
     void importApksAsync(std::vector<std::string> apkPaths,
                          ProgressCallback onProgress,
-                         CompletionCallback onDone);
+                         CompletionCallback onDone,
+                         int expectedVersionCode = 0);
 
     // Async fetch of upstream mcpelauncher-versiondb
     void fetchRemoteCatalogAsync(const std::string& arch, RemoteListCallback onDone);

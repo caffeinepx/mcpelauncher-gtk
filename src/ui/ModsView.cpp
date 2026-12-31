@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <memory>
 
 namespace bedrock {
 
@@ -265,6 +266,7 @@ GtkWidget* ModsView::buildFaqPage() {
 
 void ModsView::refresh() {
     m_ctx.mods.scan();
+    m_ctx.profiles.pruneMissingMods(m_ctx.mods);
     rebuildInstalledList();
     if (!m_catalogFetched) {
         fetchCatalog();
@@ -390,9 +392,11 @@ void ModsView::openModDetailDialog(const RemoteMod& mod) {
         GtkWidget* progressBar = nullptr;
         GtkWidget* progressLabel = nullptr;
         GtkWidget* versionsList = nullptr;
+        bool closed = false;
+        std::function<void()> rebuildVersions;
     };
 
-    auto* st = new DetailState();
+    auto st = std::make_shared<DetailState>();
     st->view = this;
     st->mod = mod;
     st->dialog = ADW_DIALOG(adw_dialog_new());
@@ -400,9 +404,16 @@ void ModsView::openModDetailDialog(const RemoteMod& mod) {
     adw_dialog_set_content_width(st->dialog, 540);
     adw_dialog_set_content_height(st->dialog, 560);
 
-    g_signal_connect(st->dialog, "closed", G_CALLBACK(+[](AdwDialog*, gpointer d) {
-        delete static_cast<DetailState*>(d);
-    }), st);
+    auto* holder = new std::shared_ptr<DetailState>(st);
+    g_object_set_data_full(G_OBJECT(st->dialog), "detail-state", holder, [](gpointer p) {
+        delete static_cast<std::shared_ptr<DetailState>*>(p);
+    });
+    g_signal_connect(st->dialog, "closed", G_CALLBACK(+[](AdwDialog* d, gpointer) {
+        if (auto* h = static_cast<std::shared_ptr<DetailState>*>(
+                g_object_get_data(G_OBJECT(d), "detail-state"))) {
+            (*h)->closed = true;
+        }
+    }), nullptr);
 
     GtkWidget* tv = adw_toolbar_view_new();
     AdwHeaderBar* hb = ADW_HEADER_BAR(adw_header_bar_new());
@@ -488,22 +499,25 @@ void ModsView::openModDetailDialog(const RemoteMod& mod) {
     gtk_widget_set_valign(st->versionsList, GTK_ALIGN_START);
     gtk_box_append(GTK_BOX(content), st->versionsList);
 
-    auto rebuildVersions = [](DetailState* s, auto&& selfRef) -> void {
-        while (GtkWidget* ch = gtk_widget_get_first_child(s->versionsList)) {
-            gtk_list_box_remove(GTK_LIST_BOX(s->versionsList), ch);
+    std::weak_ptr<DetailState> weakSt = st;
+    st->rebuildVersions = [weakSt]() {
+        auto st = weakSt.lock();
+        if (!st || st->closed) return;
+        while (GtkWidget* ch = gtk_widget_get_first_child(st->versionsList)) {
+            gtk_list_box_remove(GTK_LIST_BOX(st->versionsList), ch);
         }
 
-        std::string arch = s->view->m_ctx.config.config().preferredArch;
-        if (arch.empty() || arch == "auto") arch = s->view->m_ctx.paths.primaryAbi();
-        auto* active = s->view->m_ctx.profiles.activeProfile();
+        std::string arch = st->view->m_ctx.config.config().preferredArch;
+        if (arch.empty() || arch == "auto") arch = st->view->m_ctx.paths.primaryAbi();
+        auto* active = st->view->m_ctx.profiles.activeProfile();
 
-        for (std::size_t vi = 0; vi < s->mod.versions.size(); ++vi) {
-            const auto& v = s->mod.versions[vi];
+        for (std::size_t vi = 0; vi < st->mod.versions.size(); ++vi) {
+            const auto& v = st->mod.versions[vi];
             AdwActionRow* row = ADW_ACTION_ROW(adw_action_row_new());
             adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
             adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), v.version.c_str());
 
-            bool installed = s->view->m_ctx.mods.isModInstalled(s->mod.name, v.version, arch);
+            bool installed = st->view->m_ctx.mods.isModInstalled(st->mod.name, v.version, arch);
             bool hasAsset = v.assets.find(arch) != v.assets.end();
             adw_action_row_set_subtitle(row, (arch + (installed ? " • Installed" : "")).c_str());
 
@@ -513,54 +527,56 @@ void ModsView::openModDetailDialog(const RemoteMod& mod) {
                 if (hasAsset) gtk_widget_add_css_class(dlBtn, "suggested-action");
                 gtk_widget_set_sensitive(dlBtn, hasAsset ? TRUE : FALSE);
 
-                struct DlCtx { DetailState* st; std::size_t verIdx; std::string arch; void(*rebuild)(DetailState*); };
-                auto* rfn = +[](DetailState* ds) {
-                    // Refresh main views; dialog closes or updates via re-render
-                    if (ds->view->m_ctx.refreshAll) ds->view->m_ctx.refreshAll();
-                };
-                auto* dctx = new DlCtx{s, vi, arch, rfn};
+                struct DlCtx { std::shared_ptr<DetailState> st; std::size_t verIdx; std::string arch; };
+                auto* dctx = new DlCtx{st, vi, arch};
                 g_object_set_data_full(G_OBJECT(dlBtn), "dl-ctx", dctx,
                                        [](gpointer p) { delete static_cast<DlCtx*>(p); });
                 g_signal_connect(dlBtn, "clicked", G_CALLBACK(+[](GtkButton* b, gpointer) {
                     auto* dc = static_cast<DlCtx*>(g_object_get_data(G_OBJECT(b), "dl-ctx"));
-                    if (!dc) return;
+                    if (!dc || dc->st->closed) return;
                     gtk_widget_set_sensitive(GTK_WIDGET(b), FALSE);
                     gtk_widget_set_visible(dc->st->progressBox, TRUE);
-                    dc->st->view->m_ctx.mods.downloadModAsync(
-                        dc->st->mod, dc->st->mod.versions[dc->verIdx], dc->arch,
-                        [stPtr = dc->st](double frac, const std::string& label) {
+                    auto stPtr = dc->st;
+                    stPtr->view->m_ctx.mods.downloadModAsync(
+                        stPtr->mod, stPtr->mod.versions[dc->verIdx], dc->arch,
+                        [stPtr](double frac, const std::string& label) {
+                            if (stPtr->closed) return;
                             gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(stPtr->progressBar),
                                                           std::clamp(frac, 0.0, 1.0));
                             gtk_label_set_text(GTK_LABEL(stPtr->progressLabel), label.c_str());
                         },
-                        [stPtr = dc->st, r = dc->rebuild](bool ok, const std::string& msg) {
+                        [stPtr](bool ok, const std::string& msg) {
+                            if (stPtr->view->m_ctx.refreshAll) stPtr->view->m_ctx.refreshAll();
+                            if (stPtr->view->m_ctx.showToast) {
+                                stPtr->view->m_ctx.showToast(
+                                    ok ? ("Installed " + stPtr->mod.name + " — click Activate to enable.") : msg);
+                            }
+                            if (stPtr->closed) return;
                             gtk_widget_set_visible(stPtr->progressBox, FALSE);
-                            if (r) r(stPtr);
-                            if (stPtr->view->m_ctx.showToast) stPtr->view->m_ctx.showToast(msg);
-                            if (ok) adw_dialog_close(stPtr->dialog);
+                            if (stPtr->rebuildVersions) stPtr->rebuildVersions();
                         });
                 }), nullptr);
                 adw_action_row_add_suffix(row, dlBtn);
             } else {
                 ModEntry entry;
-                entry.name = s->mod.name;
+                entry.name = st->mod.name;
                 entry.version = v.version;
                 entry.arch = arch;
-                entry.id = s->mod.name + "/" + v.version + "/" + arch;
-                entry.fullPath = s->view->m_ctx.mods.modFolderPath(s->mod.name, v.version, arch);
+                entry.id = st->mod.name + "/" + v.version + "/" + arch;
+                entry.fullPath = st->view->m_ctx.mods.modFolderPath(st->mod.name, v.version, arch);
 
                 bool enabled = active && ModManager::isModEnabledInProfile(active->mods, entry);
                 GtkWidget* actBtn = gtk_button_new_with_label(enabled ? "Disable" : "Activate");
                 gtk_widget_set_valign(actBtn, GTK_ALIGN_CENTER);
                 if (!enabled) gtk_widget_add_css_class(actBtn, "suggested-action");
 
-                struct ActCtx { DetailState* st; ModEntry entry; bool enabled; };
-                auto* actx = new ActCtx{s, entry, enabled};
+                struct ActCtx { std::shared_ptr<DetailState> st; ModEntry entry; bool enabled; };
+                auto* actx = new ActCtx{st, entry, enabled};
                 g_object_set_data_full(G_OBJECT(actBtn), "act-ctx", actx,
                                        [](gpointer p) { delete static_cast<ActCtx*>(p); });
                 g_signal_connect(actBtn, "clicked", G_CALLBACK(+[](GtkButton* b, gpointer) {
                     auto* ac = static_cast<ActCtx*>(g_object_get_data(G_OBJECT(b), "act-ctx"));
-                    if (!ac) return;
+                    if (!ac || ac->st->closed) return;
                     if (auto* prof = ac->st->view->m_ctx.profiles.activeProfile()) {
                         ModManager::setModEnabledInProfile(
                             prof->mods, ac->entry, !ac->enabled,
@@ -578,27 +594,27 @@ void ModsView::openModDetailDialog(const RemoteMod& mod) {
                 GtkWidget* delBtn = IconManager::instance().makeButton("delete", 16);
                 gtk_widget_add_css_class(delBtn, "flat");
                 gtk_widget_set_valign(delBtn, GTK_ALIGN_CENTER);
-                struct DelCtx { DetailState* st; std::string name; std::string ver; std::string arch; };
-                auto* dctx = new DelCtx{s, s->mod.name, v.version, arch};
+                struct DelCtx { std::shared_ptr<DetailState> st; std::string name; std::string ver; std::string arch; };
+                auto* dctx = new DelCtx{st, st->mod.name, v.version, arch};
                 g_object_set_data_full(G_OBJECT(delBtn), "del-ctx", dctx,
                                        [](gpointer p) { delete static_cast<DelCtx*>(p); });
                 g_signal_connect(delBtn, "clicked", G_CALLBACK(+[](GtkButton* b, gpointer) {
                     auto* dc = static_cast<DelCtx*>(g_object_get_data(G_OBJECT(b), "del-ctx"));
-                    if (!dc) return;
+                    if (!dc || dc->st->closed) return;
                     dc->st->view->m_ctx.mods.removeModVersion(dc->name, dc->ver, dc->arch);
+                    dc->st->view->m_ctx.profiles.pruneMissingMods(dc->st->view->m_ctx.mods);
                     if (dc->st->view->m_ctx.refreshAll) dc->st->view->m_ctx.refreshAll();
                     if (dc->st->view->m_ctx.showToast) dc->st->view->m_ctx.showToast("Removed " + dc->name);
-                    adw_dialog_close(dc->st->dialog);
+                    if (dc->st->rebuildVersions) dc->st->rebuildVersions();
                 }), nullptr);
                 adw_action_row_add_suffix(row, delBtn);
             }
 
-            gtk_list_box_append(GTK_LIST_BOX(s->versionsList), GTK_WIDGET(row));
+            gtk_list_box_append(GTK_LIST_BOX(st->versionsList), GTK_WIDGET(row));
         }
-        (void)selfRef;
     };
 
-    rebuildVersions(st, rebuildVersions);
+    st->rebuildVersions();
 
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled), content);
     adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(tv), scrolled);
@@ -664,6 +680,7 @@ void ModsView::rebuildInstalledList() {
             auto* self = static_cast<ModsView*>(data);
             auto* id = static_cast<std::string*>(g_object_get_data(G_OBJECT(b), "del-id"));
             if (id && self->m_ctx.mods.removeMod(*id)) {
+                self->m_ctx.profiles.pruneMissingMods(self->m_ctx.mods);
                 if (self->m_ctx.refreshAll) self->m_ctx.refreshAll();
                 if (self->m_ctx.showToast) self->m_ctx.showToast("Removed mod.");
             }

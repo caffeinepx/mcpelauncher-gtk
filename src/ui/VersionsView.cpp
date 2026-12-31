@@ -239,8 +239,15 @@ void VersionsView::rebuildInstalledList() {
         sub += " • " + PathManager::formatBytes(ver.sizeBytes);
         adw_action_row_set_subtitle(row, sub.c_str());
 
-        bool isActive = active && active->versionType == VersionType::LockedDir &&
-                        active->versionDirName == ver.directoryName;
+        bool isActive = false;
+        if (active) {
+            if (active->versionType == VersionType::LockedCode && active->versionCode > 0 && ver.versionCode > 0) {
+                isActive = (active->versionCode == ver.versionCode ||
+                            active->versionCode - 1000000000 == ver.versionCode);
+            } else if (active->versionType == VersionType::LockedDir) {
+                isActive = (active->versionDirName == ver.directoryName);
+            }
+        }
 
         GtkWidget* useBtn = gtk_button_new_with_label(isActive ? "Active" : "Use");
         gtk_widget_set_valign(useBtn, GTK_ALIGN_CENTER);
@@ -248,18 +255,36 @@ void VersionsView::rebuildInstalledList() {
             gtk_widget_add_css_class(useBtn, "suggested-action");
             gtk_widget_set_sensitive(useBtn, FALSE);
         }
-        auto* dirCopy = new std::string(ver.directoryName);
-        g_object_set_data_full(G_OBJECT(useBtn), "dir-name", dirCopy,
-                               [](gpointer p) { delete static_cast<std::string*>(p); });
+        struct UseInfo {
+            std::string dirName;
+            int versionCode;
+            std::string arch;
+        };
+        auto* useInfo = new UseInfo{
+            ver.directoryName,
+            ver.versionCode,
+            ver.archs.empty() ? "" : ver.archs.front()
+        };
+        g_object_set_data_full(G_OBJECT(useBtn), "use-info", useInfo,
+                               [](gpointer p) { delete static_cast<UseInfo*>(p); });
         g_signal_connect(useBtn, "clicked", G_CALLBACK(+[](GtkButton* b, gpointer data) {
             auto* self = static_cast<VersionsView*>(data);
-            auto* d = static_cast<std::string*>(g_object_get_data(G_OBJECT(b), "dir-name"));
-            if (auto* prof = self->m_ctx.profiles.activeProfile(); prof && d) {
-                prof->versionType = VersionType::LockedDir;
-                prof->versionDirName = *d;
+            auto* u = static_cast<UseInfo*>(g_object_get_data(G_OBJECT(b), "use-info"));
+            if (auto* prof = self->m_ctx.profiles.activeProfile(); prof && u) {
+                if (u->versionCode > 0) {
+                    prof->versionType = VersionType::LockedCode;
+                    prof->versionCode = u->versionCode;
+                    prof->versionDirName = u->dirName;
+                    prof->arch = u->arch;
+                } else {
+                    prof->versionType = VersionType::LockedDir;
+                    prof->versionCode = 0;
+                    prof->versionDirName = u->dirName;
+                    prof->arch = u->arch;
+                }
                 self->m_ctx.profiles.save();
                 if (self->m_ctx.refreshAll) self->m_ctx.refreshAll();
-                if (self->m_ctx.showToast) self->m_ctx.showToast("Active version set to " + *d);
+                if (self->m_ctx.showToast) self->m_ctx.showToast("Active version set to " + u->dirName);
             }
         }), this);
         adw_action_row_add_suffix(row, useBtn);

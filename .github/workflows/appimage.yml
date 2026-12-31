@@ -47,7 +47,7 @@ jobs:
           sudo apt-get install -y \
             build-essential clang cmake ninja-build pkg-config patchelf desktop-file-utils file \
             libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
-            libsoup-3.0-dev libjson-glib-dev libglib2.0-dev-bin glib-networking librsvg2-common \
+            libsoup-3.0-dev libjson-glib-dev libglib2.0-dev-bin glib-networking dconf-gsettings-backend librsvg2-common \
             libzip-dev libcurl4-openssl-dev zlib1g-dev \
             libprotobuf-dev protobuf-compiler libabsl-dev libssl-dev \
             libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev \
@@ -85,6 +85,7 @@ jobs:
           cmake --build build-ui -j
           ctest --test-dir build-ui --output-on-failure
           DESTDIR="$PWD/AppDir" cmake --install build-ui
+          ln -sf bedrock-gtk AppDir/usr/bin/mcpelauncher-ui-qt
 
       - name: Verify zero Qt linkage on both UI and Core
         run: |
@@ -116,29 +117,48 @@ jobs:
             -i AppDir/usr/share/icons/hicolor/scalable/apps/io.github.bedrockgtk.Launcher.svg \
             --plugin gtk
 
-          # Bundle WebKitGTK 6.0 helper processes & glib-networking TLS module for HTTPS
+          # Bundle WebKitGTK 6.0 helper processes & GIO modules (TLS + dconf)
           mkdir -p AppDir/usr/lib/webkitgtk-6.0 AppDir/usr/lib/gio/modules
           if [ -d /usr/lib/x86_64-linux-gnu/webkitgtk-6.0 ]; then
             cp -a /usr/lib/x86_64-linux-gnu/webkitgtk-6.0/. AppDir/usr/lib/webkitgtk-6.0/
           fi
-          if [ -f /usr/lib/x86_64-linux-gnu/gio/modules/libgiognutls.so ]; then
-            cp -a /usr/lib/x86_64-linux-gnu/gio/modules/libgiognutls.so AppDir/usr/lib/gio/modules/
-          fi
+          for mod in libgiognutls.so libdconfsettings.so; do
+            if [ -f "/usr/lib/x86_64-linux-gnu/gio/modules/$mod" ]; then
+              cp -a "/usr/lib/x86_64-linux-gnu/gio/modules/$mod" AppDir/usr/lib/gio/modules/
+            fi
+          done
 
           EXTRA_ARGS=()
           if [ -d AppDir/usr/lib/webkitgtk-6.0 ] && [ "$(ls -A AppDir/usr/lib/webkitgtk-6.0)" ]; then
             EXTRA_ARGS+=(--deploy-deps-only=AppDir/usr/lib/webkitgtk-6.0)
           fi
-          if [ -f AppDir/usr/lib/gio/modules/libgiognutls.so ]; then
-            EXTRA_ARGS+=(--deploy-deps-only=AppDir/usr/lib/gio/modules/libgiognutls.so)
-          fi
+          for mod in libgiognutls.so libdconfsettings.so; do
+            if [ -f "AppDir/usr/lib/gio/modules/$mod" ]; then
+              EXTRA_ARGS+=(--deploy-deps-only="AppDir/usr/lib/gio/modules/$mod")
+            fi
+          done
           if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
             _tools/linuxdeploy-x86_64.AppImage --appimage-extract-and-run \
               --appdir AppDir \
               "${EXTRA_ARGS[@]}"
           fi
 
-          # Write self-contained AppRun wiring PATH (for bundled mcpelauncher-client), GTK4, GIO TLS, and WebKitGTK 6.0
+          # Remove linuxdeploy-plugin-gtk hook (forces GDK_BACKEND=x11 and light GTK_THEME=Adwaita)
+          rm -rf AppDir/apprun-hooks
+
+          # Strip host-coupled Wayland, GPU/Mesa, audio, X11, and core runtime libs so GTK4 & SDL3
+          # use the host's native Wayland compositor, graphics drivers, and system theme cleanly
+          for pattern in \
+            'libwayland-*.so*' 'libEGL*.so*' 'libGL.so*' 'libGLX*.so*' 'libGLESv2*.so*' \
+            'libGLdispatch*.so*' 'libdrm*.so*' 'libgbm*.so*' 'libvulkan*.so*' \
+            'libdecor-*.so*' 'libpipewire-*.so*' 'libpulse*.so*' 'libasound*.so*' \
+            'libX11*.so*' 'libxcb*.so*' 'libxkbcommon*.so*' \
+            'libstdc++.so*' 'libgcc_s.so*' 'libc.so*' 'libm.so*' 'libdl.so*' \
+            'libpthread.so*' 'librt.so*' 'libresolv.so*' 'libnss_*.so*'; do
+            rm -f AppDir/usr/lib/$pattern
+          done
+
+          # Write Wayland-first, system-theme-preserving AppRun
           cat <<'EOF' > AppDir/AppRun
           #!/usr/bin/env bash
           set -e
@@ -146,17 +166,36 @@ jobs:
           export APPDIR
           export PATH="$APPDIR/usr/bin:$PATH"
           export LD_LIBRARY_PATH="$APPDIR/usr/lib:${LD_LIBRARY_PATH:-}"
-          export XDG_DATA_DIRS="$APPDIR/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-          export GSETTINGS_SCHEMA_DIR="$APPDIR/usr/share/glib-2.0/schemas"
-          export GIO_MODULE_DIR="$APPDIR/usr/lib/gio/modules"
+
+          # Prefer native Wayland when running in a Wayland session (never force X11)
+          if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${GDK_BACKEND:-}" ]; then
+            export GDK_BACKEND="wayland,x11"
+          fi
+
+          # Append AppDir share so host GNOME themes, icons, and GSettings schemas take priority
+          export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:$APPDIR/usr/share"
+
+          # Only fall back to bundled GSettings schemas if host schemas are missing
+          if [ -z "${GSETTINGS_SCHEMA_DIR:-}" ] && [ ! -f /usr/share/glib-2.0/schemas/gschemas.compiled ]; then
+            export GSETTINGS_SCHEMA_DIR="$APPDIR/usr/share/glib-2.0/schemas"
+          fi
+
+          # Add bundled GIO modules (TLS + dconf) without overriding host GIO modules
+          export GIO_EXTRA_MODULES="$APPDIR/usr/lib/gio/modules${GIO_EXTRA_MODULES:+:$GIO_EXTRA_MODULES}"
+
+          # Point GdkPixbuf to bundled loaders with rewritten runtime paths (for SVG/PNG icons)
+          LOADER_CACHE_SRC="$(find "$APPDIR/usr/lib/gdk-pixbuf-2.0" -name loaders.cache 2>/dev/null | head -n 1 || true)"
+          if [ -n "$LOADER_CACHE_SRC" ]; then
+            LOADER_DIR="$(dirname "$LOADER_CACHE_SRC")/loaders"
+            if [ -d "$LOADER_DIR" ]; then
+              RUNTIME_CACHE="${XDG_RUNTIME_DIR:-/tmp}/mcpelauncher-gtk-pixbuf-loaders.cache"
+              sed -E "s|^\"([^\"]*/)?(libpixbufloader[^\"]+)\"|\"$LOADER_DIR/\2\"|" "$LOADER_CACHE_SRC" > "$RUNTIME_CACHE" 2>/dev/null || true
+              export GDK_PIXBUF_MODULE_FILE="$RUNTIME_CACHE"
+            fi
+          fi
+
           export WEBKIT_EXEC_PATH="$APPDIR/usr/lib/webkitgtk-6.0"
           export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
-
-          if [ -d "$APPDIR/apprun-hooks" ]; then
-            for hook in "$APPDIR/apprun-hooks"/*.sh; do
-              [ -f "$hook" ] && source "$hook"
-            done
-          fi
 
           exec "$APPDIR/usr/bin/bedrock-gtk" "$@"
           EOF
@@ -183,10 +222,15 @@ jobs:
           (cd /tmp/ai-check && "$OLDPWD/$APPIMG" --appimage-extract >/dev/null)
           test -x /tmp/ai-check/squashfs-root/usr/bin/bedrock-gtk
           test -x /tmp/ai-check/squashfs-root/usr/bin/mcpelauncher-client
+          test -L /tmp/ai-check/squashfs-root/usr/bin/mcpelauncher-ui-qt
           test -d /tmp/ai-check/squashfs-root/usr/share/mcpelauncher/lib
+          ! test -f /tmp/ai-check/squashfs-root/apprun-hooks/linuxdeploy-plugin-gtk.sh
+          ! grep -q "GDK_BACKEND=x11" /tmp/ai-check/squashfs-root/AppRun
+          ! grep -q "GTK_THEME" /tmp/ai-check/squashfs-root/AppRun
+          ! ls /tmp/ai-check/squashfs-root/usr/lib/libwayland-client.so* 2>/dev/null
           ! (find /tmp/ai-check/squashfs-root/usr/lib -iname '*libQt*' | grep -q .)
           rm -rf /tmp/ai-check
-          echo "AppImage smoke test passed (UI + Core + libs present, zero Qt)."
+          echo "AppImage smoke test passed (UI + Core + Wayland + theme-clean, zero Qt)."
 
       - name: Upload AppImage artifact
         uses: actions/upload-artifact@v4

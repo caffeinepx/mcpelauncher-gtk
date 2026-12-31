@@ -50,6 +50,22 @@ std::string PathManager::findClientBinary(const std::string& customPath) const {
         return customPath;
     }
 
+    // Prefer a locally bundled/built core right next to the running bedrock-gtk binary
+    std::error_code ec;
+    fs::path exePath = fs::read_symlink("/proc/self/exe", ec);
+    if (!ec && !exePath.empty()) {
+        fs::path exeDir = exePath.parent_path();
+        const fs::path localCandidates[] = {
+            exeDir / "mcpelauncher-client",
+            exeDir / "core" / "bin" / "mcpelauncher-client",
+        };
+        for (const auto& lc : localCandidates) {
+            if (::access(lc.c_str(), X_OK) == 0) {
+                return lc.string();
+            }
+        }
+    }
+
     std::string found;
     if (EnvPathUtil::findInPath("mcpelauncher-client", found) && !found.empty()) {
         return found;

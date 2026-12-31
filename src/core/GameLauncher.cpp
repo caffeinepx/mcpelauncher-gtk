@@ -1,5 +1,7 @@
 #include "core/GameLauncher.hpp"
 
+#include <cstdlib>
+#include <filesystem>
 #include <sstream>
 
 namespace bedrock {
@@ -163,6 +165,36 @@ bool GameLauncher::launch(const Profile& profile,
 
     GSubprocessLauncher* launcher = g_subprocess_launcher_new(
         static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE));
+
+    // Route mcpelauncher-client's mcpelauncher-ui-qt credential helper lookup to bedrock-gtk
+    {
+        std::error_code ec;
+        std::filesystem::path selfExe = std::filesystem::read_symlink("/proc/self/exe", ec);
+        if (!ec && !selfExe.empty()) {
+            std::filesystem::path helperDir = m_paths.cacheDir() / "helper-bin";
+            std::filesystem::create_directories(helperDir, ec);
+            if (!ec) {
+                std::filesystem::path shim = helperDir / "mcpelauncher-ui-qt";
+                std::filesystem::remove(shim, ec);
+                ec.clear();
+                std::filesystem::create_symlink(selfExe, shim, ec);
+                if (!ec) {
+                    std::string basePath;
+                    auto it = spec.env.find("PATH");
+                    if (it != spec.env.end()) {
+                        basePath = it->second;
+                    } else if (const char* envPath = std::getenv("PATH")) {
+                        basePath = envPath;
+                    }
+                    std::string newPath = helperDir.string();
+                    if (!basePath.empty()) {
+                        newPath += ":" + basePath;
+                    }
+                    spec.env["PATH"] = std::move(newPath);
+                }
+            }
+        }
+    }
 
     for (const auto& [k, v] : spec.env) {
         g_subprocess_launcher_setenv(launcher, k.c_str(), v.c_str(), TRUE);

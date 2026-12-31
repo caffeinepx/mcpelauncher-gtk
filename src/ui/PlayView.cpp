@@ -225,15 +225,30 @@ std::string PlayView::resolveActiveVersionDir(std::string& outDisplayVersion,
     const InstalledVersion* chosen = nullptr;
 
     if (p) {
-        if (p->versionType == VersionType::LockedDir && !p->versionDirName.empty()) {
-            chosen = m_ctx.versions.findByDirName(p->versionDirName);
-        } else if (p->versionType == VersionType::LockedCode && p->versionCode > 0) {
+        if (p->versionType == VersionType::LockedCode && p->versionCode > 0) {
             chosen = m_ctx.versions.findByCode(p->versionCode);
+            if (!chosen && !p->versionDirName.empty()) {
+                chosen = m_ctx.versions.findByDirName(p->versionDirName);
+            }
+            if (!chosen) {
+                outDisplayVersion = "Code " + std::to_string(p->versionCode) + " (not installed)";
+                outArch = p->arch.empty() ? m_ctx.paths.primaryAbi() : p->arch;
+                return "";
+            }
+        } else if (p->versionType == VersionType::LockedDir && !p->versionDirName.empty()) {
+            chosen = m_ctx.versions.findByDirName(p->versionDirName);
+            if (!chosen) {
+                outDisplayVersion = p->versionDirName + " (not installed)";
+                outArch = p->arch.empty() ? m_ctx.paths.primaryAbi() : p->arch;
+                return "";
+            }
+        } else {
+            chosen = m_ctx.versions.latestInstalled();
         }
-    }
-    if (!chosen) {
+    } else {
         chosen = m_ctx.versions.latestInstalled();
     }
+
     if (!chosen) {
         outDisplayVersion = "No version installed";
         outArch = m_ctx.paths.primaryAbi();
@@ -415,7 +430,8 @@ void PlayView::refresh() {
         std::string sub = verName + " (" + arch + ")";
         gtk_label_set_text(GTK_LABEL(m_profileVerLabel), sub.c_str());
     } else {
-        gtk_label_set_text(GTK_LABEL(m_profileVerLabel), "No version installed");
+        gtk_label_set_text(GTK_LABEL(m_profileVerLabel),
+                           verName.empty() ? "No version installed" : verName.c_str());
     }
 
     if (m_ctx.launcher.isRunning()) {
@@ -431,7 +447,7 @@ void PlayView::refresh() {
     }
 
     const auto* active = m_ctx.profiles.activeProfile();
-    std::size_t modCount = active ? active->mods.size() : 0;
+    std::size_t modCount = active ? m_ctx.mods.resolveEnabledModDirs(active->mods).size() : 0;
     std::string modsText = (modCount == 0)
                                ? "No mods loaded"
                                : (std::to_string(modCount) + (modCount == 1 ? " mod loaded" : " mods loaded"));

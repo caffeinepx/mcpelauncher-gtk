@@ -8,6 +8,8 @@
 
 namespace bedrock {
 
+class ModManager;
+
 enum class VersionType {
     LatestGooglePlay,
     LockedCode,
@@ -24,8 +26,8 @@ struct Profile {
     std::string arch;
 
     bool windowCustomSize = false;
-    int windowWidth = 1280;
-    int windowHeight = 720;
+    int windowWidth = 720;
+    int windowHeight = 480;
 
     bool dataDirCustom = false;
     std::string dataDir;
@@ -35,6 +37,9 @@ struct Profile {
     bool disableFmod = false;
     bool emulateTouch = false;
     bool softwareRendering = false;
+
+    std::string account = "Store";
+    std::string backend;
 
     std::string extraArgs;
     std::map<std::string, std::string> envVars;
@@ -60,12 +65,14 @@ public:
     bool addProfile(Profile profile);
     bool updateProfile(const std::string& originalName, const Profile& updated);
     bool deleteProfile(const std::string& name);
+    bool pruneMissingMods(const ModManager& mods);
 
     static bool isValidName(const std::string& name);
 
 private:
     void ensureDefaultProfile();
-    bool importFromLegacyIni();
+    bool loadFromIni();
+    bool loadFromLegacyJson();
 
     const PathManager& m_paths;
     std::vector<Profile> m_profiles;

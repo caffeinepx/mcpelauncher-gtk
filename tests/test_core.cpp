@@ -93,8 +93,9 @@ void testProfileManagerRoundTrip(const fs::path& tmp) {
 
         bedrock::Profile smp;
         smp.name = "Survival SMP";
-        smp.versionType = bedrock::VersionType::LockedDir;
-        smp.versionDirName = "1.21.73";
+        smp.versionType = bedrock::VersionType::LockedCode;
+        smp.versionCode = 982607101;
+        smp.arch = "x86_64";
         smp.windowCustomSize = true;
         smp.windowWidth = 1920;
         smp.windowHeight = 1080;
@@ -104,31 +105,36 @@ void testProfileManagerRoundTrip(const fs::path& tmp) {
         smp.emulateTouch = true;
         smp.softwareRendering = true;
         smp.envVars["MESA_GL_VERSION_OVERRIDE"] = "4.6";
-        smp.mods = {"ZoomMod/1.0/x86_64"};
+        smp.envVars["force_gl_renderer"] = "\"Adreno (TM) 710\"";
+        smp.mods = {"/tmp/mods/ZoomMod/1.0/x86_64/"};
 
         assert(pm.addProfile(smp));
         assert(pm.setActiveProfile("Survival SMP"));
     }
 
     {
+        // Verify profiles.ini was written in Qt6 QSettings format
+        assert(fs::exists(paths.profilesIniPath()));
         bedrock::ProfileManager reloaded(paths);
         assert(reloaded.profiles().size() == 2);
         assert(reloaded.activeProfile()->name == "Survival SMP");
         const auto* smp = reloaded.findByName("Survival SMP");
         assert(smp != nullptr);
-        assert(smp->versionType == bedrock::VersionType::LockedDir);
-        assert(smp->versionDirName == "1.21.73");
+        assert(smp->versionType == bedrock::VersionType::LockedCode);
+        assert(smp->versionCode == 982607101);
+        assert(smp->arch == "x86_64");
         assert(smp->windowCustomSize && smp->windowWidth == 1920 && smp->windowHeight == 1080);
         assert(smp->forceOpenGLES && smp->texturePatch && smp->disableFmod && smp->emulateTouch);
         assert(smp->envVars.at("MESA_GL_VERSION_OVERRIDE") == "4.6");
-        assert(smp->mods.size() == 1 && smp->mods[0] == "ZoomMod/1.0/x86_64");
+        assert(smp->envVars.at("force_gl_renderer") == "\"Adreno (TM) 710\"");
+        assert(smp->mods.size() == 1 && smp->mods[0] == "/tmp/mods/ZoomMod/1.0/x86_64/");
 
         // Deleting Default must fail; deleting custom profile must succeed
         assert(!reloaded.deleteProfile("Default"));
         assert(reloaded.deleteProfile("Survival SMP"));
         assert(reloaded.profiles().size() == 1);
     }
-    std::cout << "[PASS] ProfileManager round-trip\n";
+    std::cout << "[PASS] ProfileManager 1:1 profiles.ini round-trip\n";
 }
 
 void testBuildLaunchCommand(const fs::path& tmp) {
@@ -197,9 +203,10 @@ void testVersionManagerLocalScan(const fs::path& tmp) {
     assert(vm.installedVersions()[0].directoryName == "1.21.73");
     assert(vm.installedVersions()[0].archs.size() == 1);
     assert(vm.installedVersions()[0].archs[0] == "x86_64");
+    assert(fs::exists(paths.versionsDir() / "versions.ini"));
     assert(vm.deleteVersion("1.21.73"));
     assert(vm.installedVersions().empty());
-    std::cout << "[PASS] VersionManager local scan & delete\n";
+    std::cout << "[PASS] VersionManager local scan, versions.ini sync & delete\n";
 }
 
 void testModManagerMetadataAndToggle(const fs::path& tmp) {
@@ -220,11 +227,20 @@ void testModManagerMetadataAndToggle(const fs::path& tmp) {
     assert(mm.mods()[0].imageUrl == "https://example.com/icon.png");
     assert(mm.isModInstalled("mcpelauncher-updates", "1.26.45.1", "x86_64"));
 
-    std::vector<std::string> legacyProfileMods = {modDir.string() + "/"};
+    std::vector<std::string> legacyProfileMods = {modDir.string() + "/", "deleted-ghost-mod.so"};
     assert(bedrock::ModManager::isModEnabledInProfile(legacyProfileMods, mm.mods()[0]));
+    assert(mm.resolveEnabledModDirs(legacyProfileMods).size() == 1);
+
+    bedrock::ProfileManager pm(paths);
+    pm.activeProfile()->mods = legacyProfileMods;
+    pm.save();
+    assert(pm.pruneMissingMods(mm));
+    assert(pm.activeProfile()->mods.size() == 1);
+    assert(pm.activeProfile()->mods[0] == modDir.string() + "/");
+
     bedrock::ModManager::setModEnabledInProfile(legacyProfileMods, mm.mods()[0], false, paths.modsDir().string());
     assert(!bedrock::ModManager::isModEnabledInProfile(legacyProfileMods, mm.mods()[0]));
-    std::cout << "[PASS] ModManager metadata & profile toggle\n";
+    std::cout << "[PASS] ModManager metadata, ghost pruning & profile toggle\n";
 }
 
 void testHeroArtworkParsing() {
